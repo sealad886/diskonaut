@@ -215,28 +215,13 @@ pub fn start<B>(
                 let instruction_sender = instruction_sender.clone();
                 let loaded = loaded.clone();
                 move || {
-                    'scanning: for entry in scan::walk_dir(&path, ignored_paths) {
-                        let instruction_sent = match entry {
-                            Ok(entry) => match entry.metadata() {
-                                Ok(file_metadata) => {
-                                    let entry_path = entry.path();
-                                    instruction_sender.send(Instruction::AddEntryToBaseFolder((
-                                        file_metadata,
-                                        entry_path,
-                                    )))
-                                }
-                                Err(_) => {
-                                    instruction_sender.send(Instruction::IncrementFailedToRead)
-                                }
-                            },
-                            Err(_) => instruction_sender.send(Instruction::IncrementFailedToRead),
+                    let _ = scan::walk_dir(&path, ignored_paths, |entry| {
+                        let instruction = match entry {
+                            Ok(entry) => Instruction::AddEntryToBaseFolder(entry),
+                            Err(_) => Instruction::IncrementFailedToRead,
                         };
-                        if instruction_sent.is_err() {
-                            // if we fail to send an instruction here, this likely means the program has
-                            // ended and we need to break this loop as well in order not to hang
-                            break 'scanning;
-                        };
-                    }
+                        instruction_sender.send(instruction)
+                    });
                     let _ = instruction_sender.send(Instruction::StartUi);
                     loaded.store(true, Ordering::Release);
                 }

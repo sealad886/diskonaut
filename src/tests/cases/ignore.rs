@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::scan::walk_dir;
@@ -41,18 +42,17 @@ impl Drop for Fixture {
 }
 
 fn indexed_paths(root: &Path, ignored: &[&str]) -> BTreeSet<PathBuf> {
-    walk_dir(root, ignored.iter().map(PathBuf::from).collect())
-        .into_iter()
-        .map(|entry| {
-            entry
-                .expect("unexpected scan error")
-                .path()
-                .strip_prefix(root)
-                .expect("scan entry outside fixture")
-                .to_path_buf()
-        })
-        .filter(|relative_path| !relative_path.as_os_str().is_empty())
-        .collect()
+    let paths = Mutex::new(BTreeSet::new());
+    walk_dir(root, ignored.iter().map(PathBuf::from).collect(), |entry| {
+        let (_, path) = entry?;
+        let relative_path = path.strip_prefix(root).expect("scan entry outside fixture");
+        if !relative_path.as_os_str().is_empty() {
+            paths.lock().unwrap().insert(relative_path.to_path_buf());
+        }
+        Ok::<_, std::io::Error>(())
+    })
+    .expect("unexpected scan error");
+    paths.into_inner().unwrap()
 }
 
 fn paths(expected: &[&str]) -> BTreeSet<PathBuf> {
@@ -134,5 +134,35 @@ fn ignores_work_when_scan_root_is_relative_with_dot_prefix() {
     assert_eq!(
         indexed_paths(&fixture.root, &["cache"]),
         paths(&["keep.txt"])
+    );
+}
+
+#[test]
+fn ignoring_scan_root_skips_even_its_metadata_lookup() {
+    let fixture = Fixture::new(&std::env::temp_dir());
+    let missing_root = fixture.root.join("missing");
+
+    walk_dir(&missing_root, vec![PathBuf::new()], |_| -> Result<(), ()> {
+        panic!("an ignored scan root must not produce an entry or a lookup error");
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_follows_root_link_without_descending_into_nested_links() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new(&std::env::temp_dir());
+    fixture.file("target/keep.txt");
+    fixture.file("target/omit.txt");
+    fixture.file("outside/unindexed.txt");
+    symlink("../outside", fixture.root.join("target/link")).unwrap();
+    let root_link = fixture.root.join("root-link");
+    symlink("target", &root_link).unwrap();
+
+    assert_eq!(
+        indexed_paths(&root_link, &["omit.txt"]),
+        paths(&["keep.txt", "link"])
     );
 }

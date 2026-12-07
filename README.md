@@ -73,7 +73,9 @@ $ diskonaut /home/aram
 
 Use `--ignore PATH` to skip a file or folder during indexing. Paths are relative to
 the folder being scanned (the current folder if no argument is given). Ignoring a
-folder also skips all of its contents. Repeat the option to ignore multiple paths:
+folder also skips all of its contents. The scanner matches on-disk paths before
+looking up metadata or entering folders, so excluded iCloud items stay
+untouched. Repeat the option to ignore multiple paths:
 
 ```sh
 diskonaut /home/aram --ignore Downloads --ignore projects/build
