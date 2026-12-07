@@ -108,7 +108,8 @@ fn try_main() -> Result<(), failure::Error> {
                 Some(folder) => folder,
                 None => env::current_dir()?,
             };
-            if !folder.as_path().is_dir() {
+            let scan_root_is_ignored = opts.ignore.contains(&PathBuf::new());
+            if !scan_root_is_ignored && !folder.is_dir() {
                 failure::bail!("Folder '{}' does not exist", folder.to_string_lossy())
             }
             start(
@@ -207,27 +208,25 @@ pub fn start<B>(
             .unwrap(),
     );
 
-    active_threads.push(
-        thread::Builder::new()
-            .name("hd_scanner".to_string())
-            .spawn({
-                let path = path.clone();
-                let instruction_sender = instruction_sender.clone();
-                let loaded = loaded.clone();
-                move || {
-                    let _ = scan::walk_dir(&path, ignored_paths, |entry| {
-                        let instruction = match entry {
-                            Ok(entry) => Instruction::AddEntryToBaseFolder(entry),
-                            Err(_) => Instruction::IncrementFailedToRead,
-                        };
-                        instruction_sender.send(instruction)
-                    });
-                    let _ = instruction_sender.send(Instruction::StartUi);
-                    loaded.store(true, Ordering::Release);
-                }
-            })
-            .unwrap(),
-    );
+    let scanner = thread::Builder::new()
+        .name("hd_scanner".to_string())
+        .spawn({
+            let path = path.clone();
+            let instruction_sender = instruction_sender.clone();
+            let loaded = loaded.clone();
+            move || {
+                let _ = scan::walk_dir(&path, ignored_paths, |entry| {
+                    let instruction = match entry {
+                        Ok(entry) => Instruction::AddEntryToBaseFolder(entry),
+                        Err(_) => Instruction::IncrementFailedToRead,
+                    };
+                    instruction_sender.send(instruction)
+                });
+                let _ = instruction_sender.send(Instruction::StartUi);
+                loaded.store(true, Ordering::Release);
+            }
+        })
+        .unwrap();
 
     if SHOULD_SHOW_LOADING_ANIMATION {
         active_threads.push(
@@ -261,6 +260,10 @@ pub fn start<B>(
 
     for thread_handler in active_threads {
         thread_handler.join().unwrap();
+    }
+    // Filesystem I/O can remain blocked after the user quits.
+    if scanner.is_finished() {
+        scanner.join().unwrap();
     }
 }
 
@@ -319,11 +322,17 @@ mod cli_tests {
             "./cache/",
             "--ignore",
             "nested/../output",
+            "--ignore",
+            ".",
         ])
         .unwrap();
         assert_eq!(
             opts.ignore,
-            vec![PathBuf::from("cache"), PathBuf::from("output")]
+            vec![
+                PathBuf::from("cache"),
+                PathBuf::from("output"),
+                PathBuf::new()
+            ]
         );
     }
 
